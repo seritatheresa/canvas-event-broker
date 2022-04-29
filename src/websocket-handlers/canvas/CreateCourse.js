@@ -135,12 +135,26 @@ async function createCourseSite(context) {
     Logger.info(`Generated course code ${courseCode}`);
 
     // Create course in Canvas
-    context.canvasCourse = await context.canvasApi.createCourse({
+    let createCourseParams = {
         'course[name]': courseName,
         'course[course_code]': courseCode,
         'course[term_id]': context.enrollmentTerm.id,
         'course[sis_course_id]': `${context.parentTerm}:${context.sanitizedSubject}${context.sanitizedCourseNumber}:${Random.number(4)}`
-    });
+    }
+
+    // Apr-29-2022: Pass in course start date and end date for late-start courses
+    if (context.parentTerm == '202231') {
+        let courseStartDate = new Date(context.parentCourse.startDate)
+        let courseStartDateStr = courseStartDate.toISOString()
+        let courseEndDate = new Date(context.parentCourse.endDate)
+        let courseEndDateStr = courseEndDate.toISOString()
+
+        createCourseParams['course[restrict_enrollments_to_course_dates]'] = true
+        createCourseParams['course[start_at]'] = courseStartDateStr
+        createCourseParams['course[end_at]'] = courseEndDateStr
+    }
+
+    context.canvasCourse = await context.canvasApi.createCourse(createCourseParams)
 }
 
 async function createSections(context) {
