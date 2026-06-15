@@ -9,7 +9,9 @@
 let Banner = require('./BannerDatabase.js');
 let Errors = require('./Errors.js');
 let Jetpack = require('fs-jetpack');
-let Logger = require('fhda-pubsub-logging')('banner-operations');
+
+// Use global logger set in Main.js
+let Logger;
 
 // Load SQL statements
 const sqlAllEnrollmentsByTerm = Jetpack.read('src/sql/AllEnrollmentsByTerm.sql');
@@ -39,6 +41,9 @@ const sqlUntrackCourseSection = Jetpack.read('src/sql/UntrackCourseSection.sql')
 const sqlUntrackCourseSectionByTermCrn = Jetpack.read('src/sql/UntrackCourseSectionByTermCrn.sql');
 const sqlUntrackEnrollment = Jetpack.read('src/sql/UntrackEnrollment.sql');
 const sqlUntrackTeacherEnrollments = Jetpack.read('src/sql/UntrackTeacherEnrollments.sql');
+
+// Initialize logger from global context (set in Main.js)
+Logger = global.logger;
 
 /**
  * Create a record for an additional ID in the Banner GORADID table.

@@ -31,7 +31,9 @@
 'use strict';
 let BannerOperations = require('../BannerOperations.js');
 let Errors = require('../Errors.js');
-let Logger = require('fhda-pubsub-logging')('event-handler-drop-student');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 /**
  * Handle a student drop event from Banner.
@@ -46,7 +48,7 @@ module.exports = async function(college, event) {
 
     try {
         // Drop student from the requested Canvas section
-        await college.dropStudent(event.term, event.crn, event.pidm)
+        await college.dropStudent(event.term, event.crn, event.pidm);
     }
     catch(error) {
         if(error instanceof Errors.UntrackedEnrollment) {

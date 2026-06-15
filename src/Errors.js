@@ -5,16 +5,16 @@
  */
 
 'use strict';
-let ExtendableError = require('es6-error');
 
 /**
  * Thrown if a section appears more than once in the CANVASLMS_SECTIONS custom
  * table for Banner.
  * @license BSD-3-Clause
  */
-class DuplicateSectionsError extends ExtendableError {
+class DuplicateSectionsError extends Error {
     constructor(message) {
         super(message);
+        this.name = 'DuplicateSectionsError';
     }
 }
 
@@ -23,9 +23,10 @@ class DuplicateSectionsError extends ExtendableError {
  * table for Banner.
  * @license BSD-3-Clause
  */
-class UntrackedEnrollmentError extends ExtendableError {
+class UntrackedEnrollmentError extends Error {
     constructor(message) {
         super(message);
+        this.name = 'UntrackedEnrollmentError';
     }
 }
 
@@ -34,9 +35,10 @@ class UntrackedEnrollmentError extends ExtendableError {
  * table for Banner.
  * @license BSD-3-Clause
  */
-class UntrackedSectionError extends ExtendableError {
+class UntrackedSectionError extends Error {
     constructor(message) {
         super(message);
+        this.name = 'UntrackedSectionError';
     }
 }
 

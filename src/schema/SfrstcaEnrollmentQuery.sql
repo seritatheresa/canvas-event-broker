@@ -1,3 +1,10 @@
+-- Query: Get student enrollment registration status for a given term
+-- Usage: This query should be executed with a bind parameter :termCode
+-- Example JavaScript: 
+--   const TermHelper = require('../TermHelper');
+--   const termCode = TermHelper.getCurrentTermCode(); // Returns YYYYTT format
+--   result = await Banner.sql(query, { termCode: termCode });
+
 select
     gb_common.f_get_id(s1.sfrstca_pidm) as "campusId",
     s1.sfrstca_term_code as "term",
@@ -6,7 +13,7 @@ select
 from
     sfrstca s1
 where 
-    s1.sfrstca_term_code = '201732'
+    s1.sfrstca_term_code = :termCode
     and (s1.sfrstca_rsts_code like 'R%' or s1.sfrstca_rsts_code like 'D%')
     and s1.sfrstca_pidm = gb_common.f_get_pidm('campusid')
     and s1.sfrstca_source_cde = 'BASE'
@@ -23,9 +30,12 @@ where
             and (s2.sfrstca_error_flag not in ('F') or s2.sfrstca_error_flag is null))
 /
 
+-- Query: Get course section enrollment records for a given term
+-- Usage: Execute with bind parameter :termCode using TermHelper.getCurrentTermCode()
+
 select *
 from sfrstcr
 where
-    sfrstcr_term_code = '201732'
+    sfrstcr_term_code = :termCode
     and sfrstcr_pidm = gb_common.f_get_pidm('campusid')
 /

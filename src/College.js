@@ -6,7 +6,32 @@ let CronJob = require('cron').CronJob;
 let Jetpack = require('fs-jetpack');
 let Lodash = require('lodash');
 let Moment = require('moment');
-let Retry = require('promise-retry');
+
+/**
+ * Utility function to retry a promise with exponential backoff
+ * @param {Function} fn Async function that returns a promise
+ * @param {Object} options Options for retry behavior { maxAttempts, maxTimeout }
+ * @returns {Promise}
+ */
+async function retryWithBackoff(fn, options = {}) {
+    const maxAttempts = options.maxAttempts || 3;
+    const maxTimeout = options.maxTimeout || 10000;
+    let attempt = 0;
+
+    while (attempt < maxAttempts) {
+        try {
+            return await fn();
+        } catch (error) {
+            attempt++;
+            if (attempt >= maxAttempts) {
+                throw error;
+            }
+            // Exponential backoff with random jitter
+            const delay = Math.min(Math.random() * Math.pow(2, attempt) * 1000, maxTimeout);
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
+    }
+}
 
 /**
  * College.js describes an object type (and really a framework) that associates
@@ -30,8 +55,8 @@ class College {
         // Load configuration by name
         this.config = require(`config`).get(`colleges.${name}`);
 
-        // Load logger
-        this.logger = require(`fhda-pubsub-logging`)(`college-${name}`);
+        // Use global logger set in Main.js
+        this.logger = global.logger;
 
         // Create Canvas API client
         this.canvasApi = new CanvasApiClient(
@@ -157,7 +182,7 @@ class College {
                 // Delete each enrollment from Canvas, and untrack in Banner
                 await Promise.map(canvasEnrollments, async enrollment => {
                     await Promise.all([
-                        Retry(retry => this.canvasApi.deleteStudent(enrollment).catch(retry), { maxTimeout: 10000 }),
+                        retryWithBackoff(() => this.canvasApi.deleteStudent(enrollment), { maxTimeout: 10000 }),
                         BannerOperations.untrackEnrollment(enrollment)
                     ]);
 
@@ -216,7 +241,7 @@ class College {
                 canvasEnrollment = await college.canvasApi.getEnrollment(trackedEnrollment.enrollmentId);
 
                 // Drop the student
-                await Retry(retry => college.canvasApi.dropStudent(canvasEnrollment).catch(retry), { maxTimeout: 10000 });
+                await retryWithBackoff(() => college.canvasApi.dropStudent(canvasEnrollment), { maxTimeout: 10000 });
 
                 // Drop the enrollment record in Banner
                 await BannerOperations.untrackEnrollment(canvasEnrollment);
@@ -241,7 +266,7 @@ class College {
      * @param {String} crn Banner CRN for the section
      * @param {Object} person Identity of the student to add
      */
-    enrollStudent(term, crn, person) {
+    async enrollStudent(term, crn, person) {
         let college = this;
 
         college.logger.verbose('Preparing to enroll student in Canvas section', { 
@@ -251,45 +276,42 @@ class College {
         });
 
         // Verify if the request refers to a tracked Banner course section
-        return BannerOperations.isSectionTracked(term, crn)
-            .then(section => {
-                // Sync Canvas user profile
-                return [section, college.canvasApi.syncUser(person)];
-            })
-            .spread((section, canvasProfile) => {
-                college.logger.verbose('Validated requested section is in Canvas', {
-                    term: term,
-                    crn: crn,
-                    section: section,
-                    canvasProfile: canvasProfile
-                });
+        const section = await BannerOperations.isSectionTracked(term, crn);
+        
+        // Sync Canvas user profile
+        const canvasProfile = await college.canvasApi.syncUser(person);
+        
+        college.logger.verbose('Validated requested section is in Canvas', {
+            term: term,
+            crn: crn,
+            section: section,
+            canvasProfile: canvasProfile
+        });
 
-                // Enroll student in Canvas Section
-                return [
-                    section,
-                    canvasProfile,
-                    Retry(retry => college.canvasApi.enrollStudent(section.sectionId, canvasProfile.id).catch(retry), { maxTimeout: 10000 })];
-            })
-            .spread((section, canvasProfile, enrollment) => {
-                // Add tracked enrollment in Banner
-                return [person, BannerOperations.trackEnrollment(
-                    college,
-                    term,
-                    crn,
-                    person.pidm,
-                    canvasProfile.id,
-                    'StudentEnrollment',
-                    enrollment.id,
-                    section.courseId,
-                    section.sectionId)];
-            })
-            .tap(() => {
-                college.logger.info(`Successfully enrolled student into Canvas section`, {
-                    term: term,
-                    crn: crn,
-                    person: person
-                });
-            });
+        // Enroll student in Canvas Section
+        const enrollment = await retryWithBackoff(
+            () => college.canvasApi.enrollStudent(section.sectionId, canvasProfile.id), 
+            { maxTimeout: 10000 }
+        );
+        
+        // Add tracked enrollment in Banner
+        await BannerOperations.trackEnrollment(
+            college,
+            term,
+            crn,
+            person.pidm,
+            canvasProfile.id,
+            'StudentEnrollment',
+            enrollment.id,
+            section.courseId,
+            section.sectionId
+        );
+        
+        college.logger.info(`Successfully enrolled student into Canvas section`, {
+            term: term,
+            crn: crn,
+            person: person
+        });
     }
 
     /**
@@ -349,12 +371,26 @@ class College {
                 this.logger.verbose(`Found ${courses.length} Canvas courses for reconciliation`);
 
                 // Run a huge transform to list all enrollments for Canvas in each course
-                let canvasEnrollments = await Promise
-                    .filter(courses, course => course.sis_course_id !== null)
-                    .map(course => Retry(retry => {
-                        return this.canvasApi.getCourseEnrollment(course.id).catch(retry);
-                    }, { maxTimeout: 10000 }), { concurrency: 16 })
-                    .then(enrollmentGroups => Lodash.flattenDeep(enrollmentGroups))
+                // Filter courses with sis_course_id
+                const filteredCourses = courses.filter(course => course.sis_course_id !== null);
+                
+                // Get enrollments for each course with retry and concurrency control
+                const enrollmentPromises = filteredCourses.map(course => 
+                    retryWithBackoff(
+                        () => this.canvasApi.getCourseEnrollment(course.id),
+                        { maxTimeout: 10000 }
+                    )
+                );
+                
+                // Execute with concurrency limit of 16
+                let enrollmentGroups = [];
+                for (let i = 0; i < enrollmentPromises.length; i += 16) {
+                    const batch = enrollmentPromises.slice(i, i + 16);
+                    enrollmentGroups.push(...await Promise.all(batch));
+                }
+                
+                // Flatten and filter enrollments
+                let canvasEnrollments = Lodash.flattenDeep(enrollmentGroups)
                     .filter(enrollment => 
                         enrollment.sis_section_id !== null && /[0-9]{8}/.test(enrollment.user.sis_user_id))
                     .map(enrollment => {

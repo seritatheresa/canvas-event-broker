@@ -9,7 +9,9 @@
 let BannerOperations = require('./BannerOperations.js');
 let CollegeManager = require('./CollegeManager.js');
 let Config = require('config');
-let Logger = require('fhda-pubsub-logging')('event-manager');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 // Load event handler modules
 let SyncPerson = require('./event-handlers/SyncPerson.js');

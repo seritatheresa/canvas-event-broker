@@ -30,7 +30,8 @@
 
 'use strict';
 let BannerOperations = require('../../BannerOperations.js');
-let Logger = require('fhda-pubsub-logging')('ws-action-get-ins-sched');
+// Use global logger set in Main.js
+let Logger = global.logger;
 let WebsocketUtils = require('../../WebsocketUtils.js');
 
 /**

@@ -1,0 +1,97 @@
+version: '3.9'
+
+services:
+  canvas-event-broker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        ORACLE_BASE_IMAGE: node:20-bullseye
+    
+    container_name: canvas-event-broker
+    
+    ports:
+      - "${API_LISTEN_PORT:-9080}:9080"
+    
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      NODE_APP_INSTANCE: ${NODE_APP_INSTANCE:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      
+      # Canvas Configuration
+      CANVAS_BASE_URL: ${CANVAS_BASE_URL:-https://mvsu.test.instructure.com}
+      CANVAS_API_TOKEN: ${CANVAS_API_TOKEN}
+      
+      # Oracle Database Configuration
+      ORACLE_CONNECTION_STRING: ${ORACLE_CONNECTION_STRING:-oracle:1521/ORCL}
+      ORACLE_USER: ${ORACLE_USER}
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD}
+      
+      # Email Configuration
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-false}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-canvas-broker@mvsu.edu}
+      SMTP_HOST: ${SMTP_HOST:-mail.mvsu.edu}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      
+      # Debugging
+      DEBUG: ${DEBUG:-false}
+    
+    volumes:
+      - ./config:/home/node/config:ro
+      - ./logs:/home/node/logs
+    
+    restart: unless-stopped
+    
+    networks:
+      - mvsu-network
+    
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:9080/health', (r) => {if (r.statusCode !== 200) throw new Error(r.statusCode)})"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+    
+    # Logging
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+        labels: "service=canvas-event-broker"
+
+  # Optional: Oracle Database for local testing
+  oracle:
+    image: oracle/database:21.3.0-xe
+    container_name: mvsu-oracle
+    
+    environment:
+      ORACLE_PWD: ${ORACLE_SYS_PASSWORD:-Oracle123}
+      ORACLE_CHARACTERSET: AL32UTF8
+    
+    ports:
+      - "1521:1521"
+    
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    
+    networks:
+      - mvsu-network
+    
+    restart: unless-stopped
+    
+    # Note: Uncomment only if you have the Oracle XE image available
+    # profiles:
+    #   - db
+
+networks:
+  mvsu-network:
+    driver: bridge
+
+volumes:
+  oracle-data:
+    driver: local

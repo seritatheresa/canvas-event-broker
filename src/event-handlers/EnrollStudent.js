@@ -31,7 +31,9 @@
 'use strict';
 let BannerOperations = require('../BannerOperations.js');
 let Errors = require('../Errors.js');
-let Logger = require('fhda-pubsub-logging')('event-handler-enroll-student');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 /**
  * Handle a student enrollment event from Banner.

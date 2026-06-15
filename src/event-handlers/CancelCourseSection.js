@@ -1,7 +1,9 @@
 'use strict';
 let BannerOperations = require('../BannerOperations.js');
 let Errors = require('../Errors.js');
-let Logger = require('fhda-pubsub-logging')('event-handler-cancel-section');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 /**
  * Handle a section cancellation event from Banner.
@@ -16,7 +18,7 @@ module.exports = async function(college, event) {
 
     try {
         // Delete Canvas section
-        await college.deleteSection(event.term, event.crn)
+        await college.deleteSection(event.term, event.crn);
     }
     catch(error) {
         if(error instanceof Errors.UntrackedEnrollment) {

@@ -31,7 +31,8 @@
 'use strict';
 let BannerOperations = require('../../BannerOperations.js');
 let CollegeManager = require('../../CollegeManager.js');
-let Logger = require('fhda-pubsub-logging')('ws-action-delete-sections');
+// Use global logger set in Main.js
+let Logger = global.logger;
 let ProgressMonitor = require('../../ProgressMonitor.js');
 let WebsocketUtils = require('../../WebsocketUtils.js');
 

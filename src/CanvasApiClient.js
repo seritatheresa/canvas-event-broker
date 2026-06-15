@@ -1,885 +1,1079 @@
 'use strict';
-let Common = require('./Common.js');
-let Email = require('isemail');
-let HttpLinkHeader = require('http-link-header');
-let Logger = require('fhda-pubsub-logging')('canvas-api-client');
-let LoggerHttp = require('fhda-pubsub-logging')('canvas-api-client-http');
-let Random = require('random-gen');
-let Request = require('request-promise');
 
-// Configure request-debug to instrument HTTP traffic
-require('request-debug')(Request, function(type, data) {
-    if(type === 'request') {
-        LoggerHttp.debug(`Dispatching ${data.method} request to ${data.uri}`, {debugId: data.debugId});
-    }
-    else if(type === 'response') {
-        LoggerHttp.debug(`Received response`, {
-            debugId: data.debugId,
-            statusCode: data.statusCode
-        });
+const axios = require('axios');
+const Email = require('isemail');
+const HttpLinkHeader = require('http-link-header');
+const pino = require('pino');
+const Common = require('./Common.js');
 
-        LoggerHttp.debug(`Response body for request ID ${data.debugId}`, data.body);
-    }
-});
+// Get logger instance from global scope (set in Main.js)
+const logger = global.logger || pino();
+const httpLogger = logger.child({ component: 'canvas-api-http' });
 
 /**
  * Provides a high-level wrapper around the Canvas REST API.
- * See also https://api.instructure.com
+ * Follows Canvas REST API v1 standards documented at:
+ * https://developerdocs.instructure.com/services/canvas
+ * 
  * @license BSD-3-Clause
+ * @module CanvasApiClient
+ * 
+ * API Documentation: https://developerdocs.instructure.com/services/canvas
+ * - Authentication: OAuth2 Bearer token in Authorization header
+ * - Response Format: JSON with optional string ID conversion
+ * - Content-Type: application/json for POST/PUT requests
+ * - Pagination: RFC 5988 Link header with rel=next/prev/first/last
+ * - Rate Limiting: X-Rate-Limit headers in response
  */
 class CanvasApiClient {
 
-    /**
-     * Create a new API client instance
-     * @param {String} baseUrl Root URL of the Canvas instance
-     * @param {String} apiKey Permanent OAuth API key to use for authenticating requests
-     */
-    constructor(baseUrl, apiKey) {
-        // Create the Request HTTP client
-        this.client = Request.defaults({
-            baseUrl: baseUrl,
-            headers: {
-                Authorization: `Bearer ${apiKey}`
-            },
-            json: true,
-            simple: true,
-            time: true,
-            timeout: 20000,
-            transform: (body, response, resolveWithFullResponse) => {
-                // Track Canvas API usage
-                Logger.info(`Canvas API usage`, {
-                    rateLimitRemain: parseFloat(response.headers['x-rate-limit-remaining']),
-                    requestCost: parseFloat(response.headers['x-request-cost'])
-                });
-
-                return (resolveWithFullResponse) ? response : body;
-            }
-        });
+  /**
+   * Create a new API client instance
+   * @param {String} baseUrl Root URL of the Canvas instance (e.g., https://mvsu.test.instructure.com)
+   * @param {String} apiKey Permanent OAuth API key for authentication
+   * @throws {Error} If baseUrl or apiKey is missing
+   */
+  constructor(baseUrl, apiKey) {
+    if (!baseUrl || !apiKey) {
+      throw new Error('Canvas API client requires baseUrl and apiKey');
     }
 
-    /**
-     * User accounts
-     */
+    this.baseUrl = baseUrl;
+    this.apiKey = apiKey;
 
-    /**
-     * Lookup a user account profile in Canvas.
-     * @param {String} sisLoginId Banner login identity for the person
-     * @returns {Promise} Resolved with the Canvas user profile object
-     */
-    getUser(userId, type='sis_user_id:') {
-        return this.client({
-            method: `GET`,
-            uri: `/users/${type}${userId}/profile`,
-            headers: {
-                Accept: 'application/json+canvas-string-ids'
-            }
-        })
-        .promise()
-        .catch(error => {
-            if(error.statusCode === 404) {
-                Logger.verbose(`Could not find user profile in Canvas`, {type: type, userId: userId});
-                return null;
-            }
-            return Promise.reject(error);
-        });
-    }
+    // Create axios instance with Canvas API defaults
+    this.client = axios.create({
+      baseURL: `${baseUrl}/api/v1`,
+      timeout: 20000,
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json+canvas-string-ids'
+      }
+    });
 
-    /**
-     * Create or update a user account in Canvas with the minimum viable
-     * attributes for the SIS login ID, first name, last name, and a contact
-     * e-mail address. Tries to avoid unnecessary operations if the Canvas
-     * account already appears to be in sync with the values provided.
-     * @param {String} sisLoginId Banner login identity for the person
-     * @param {String} firstName First name from Banner
-     * @param {String} lastName Last name from Banner
-     * @param {String} email Contact e-mail address from Banner
-     * @returns {Promise} Resolved with the Canvas user profile object after the update
-     */
-    async syncUser(person) {
-        let parent = this;
+    // Add request interceptor for logging and debugging
+    this.client.interceptors.request.use((config) => {
+      httpLogger.debug({
+        method: config.method.toUpperCase(),
+        url: config.url,
+        params: config.params
+      }, 'Canvas API request');
+      return config;
+    });
 
-        Logger.info(`Preparing to sync Canvas account`, {
-            campusId: person.sisLoginId,
-            firstName: person.firstName,
-            lastName: person.lastName,
-            email: person.email
-        });
+    // Add response interceptor for logging API usage and handling errors
+    this.client.interceptors.response.use(
+      (response) => {
+        // Track Canvas API rate limiting
+        const rateLimitRemain = parseFloat(response.headers['x-rate-limit-remaining']) || 0;
+        const requestCost = parseFloat(response.headers['x-request-cost']) || 0;
 
-        // Validate the e-mail address (this can be sticky issue if
-        // the address appears corrupt)        
-        if(person.email === undefined || person.email === null) {
-            throw new Error(`Cannot synchronize ${person.sisLoginId} because e-mail address is missing. Please verify the source SIS data is correct`);
+        logger.debug({
+          statusCode: response.status,
+          rateLimitRemain,
+          requestCost,
+          url: response.config.url
+        }, 'Canvas API response');
+
+        return response;
+      },
+      (error) => {
+        if (error.response) {
+          logger.warn({
+            statusCode: error.response.status,
+            message: error.response.statusText,
+            url: error.config.url,
+            data: error.response.data
+          }, 'Canvas API error response');
+        } else if (error.request) {
+          logger.error({
+            message: 'No response received',
+            url: error.config?.url
+          }, 'Canvas API request error');
+        } else {
+          logger.error({ message: error.message }, 'Canvas API client error');
         }
-        else if(Email.validate(person.email) === false) {
-            throw new Error(`Cannot synchronize ${person.sisLoginId} because e-mail address '${person.email}' failed to validate. Please verify the source SIS data is correct`);
+        return Promise.reject(error);
+      }
+    );
+  }
+
+  /**
+   * User accounts
+   */
+
+  /**
+   * Lookup a user account profile in Canvas.
+   * @param {String} userId User ID or SIS login ID
+   * @param {String} [type='sis_user_id:'] Lookup type (sis_user_id: or numeric ID)
+   * @returns {Promise<Object|null>} Canvas user profile object, or null if not found
+   */
+  async getUser(userId, type = 'sis_user_id:') {
+    try {
+      const response = await this.client.get(`/users/${type}${userId}/profile`);
+      return response.data;
+    } catch (error) {
+      if (error.response?.status === 404) {
+        logger.debug({ userId, type }, 'User not found in Canvas');
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Create or update a user account in Canvas with minimum viable attributes.
+   * Evaluates current state to determine if create or update is necessary.
+   * 
+   * @param {Object} person User data object
+   * @param {String} person.sisLoginId Banner login identity (unique_id)
+   * @param {String} person.firstName User first name
+   * @param {String} person.lastName User last name
+   * @param {String} person.email Contact email address
+   * @param {String} [person.cccId] Optional CCC integration ID
+   * @returns {Promise<Object>} Canvas user profile object after sync
+   * @throws {Error} If email is invalid or sync operation fails
+   */
+  async syncUser(person) {
+    logger.debug({
+      sisLoginId: person.sisLoginId,
+      firstName: person.firstName,
+      lastName: person.lastName
+    }, 'Syncing Canvas user');
+
+    // Validate email address
+    if (!person.email || Email.validate(person.email) === false) {
+      throw new Error(
+        `Cannot synchronize ${person.sisLoginId}: email '${person.email || 'missing'}' is invalid. ` +
+        'Please verify the source SIS data.'
+      );
+    }
+
+    // Fetch existing user profile
+    const profile = await this.getUser(person.sisLoginId);
+
+    // Determine action based on profile state
+    if (profile === null) {
+      // User does not exist, create new account
+      return this.createUser(person);
+    }
+
+    // Check if name or email has changed
+    const nameChanged = profile.name !== `${person.firstName} ${person.lastName}` ||
+      profile.sortable_name !== `${person.lastName}, ${person.firstName}`;
+    const emailChanged = profile.primary_email !== person.email;
+
+    if (nameChanged || emailChanged) {
+      // User exists but needs update
+      return this.updateUser(person);
+    }
+
+    // User is already in sync
+    logger.debug({ sisLoginId: person.sisLoginId }, 'User already in sync');
+    return profile;
+  }
+
+  /**
+   * Create a new user account in Canvas.
+   * 
+   * @param {Object} person User data object
+   * @param {String} person.sisLoginId Banner login identity
+   * @param {String} person.firstName User first name
+   * @param {String} person.lastName User last name
+   * @param {String} person.email Contact email
+   * @param {String} [person.cccId] Optional integration ID
+   * @returns {Promise<Object>} Newly created Canvas user profile
+   * @throws {Error} If user creation fails
+   */
+  async createUser(person) {
+    logger.info({
+      sisLoginId: person.sisLoginId,
+      firstName: person.firstName,
+      lastName: person.lastName
+    }, 'Creating new Canvas user');
+
+    try {
+      const response = await this.client.post('/accounts/1/users', {
+        user: {
+          name: `${person.firstName} ${person.lastName}`,
+          short_name: `${person.firstName} ${person.lastName}`,
+          sortable_name: `${person.lastName}, ${person.firstName}`,
+          skip_registration: true,
+          terms_of_use: true
+        },
+        pseudonym: {
+          unique_id: person.sisLoginId,
+          sis_user_id: person.sisLoginId,
+          skip_confirmation: true,
+          integration_id: person.cccId || undefined
+        },
+        enable_sis_reactivation: true,
+        communication_channel: {
+          address: person.email || 'missingemail@mvsu.edu',
+          type: 'email',
+          skip_confirmation: true
         }
+      });
 
-        // Fetch user profile from Canvas
-        let profile = await this.getUser(person.sisLoginId);
+      logger.info({ sisLoginId: person.sisLoginId }, 'Successfully created Canvas user');
+      return response.data;
+    } catch (error) {
+      const errorMsg = error.response?.data?.errors?.[0]?.message || error.message;
+      
+      if (errorMsg.includes('ID already in use')) {
+        throw new Error(
+          `Cannot create Canvas user ${person.sisLoginId}: ` +
+          `SIS ID already in use. Account may already exist.`
+        );
+      }
 
-        // Evaluate result to determine next action
-        if(profile === null) {
-            // Create new account
-            return parent.createUser(person);
+      logger.error({
+        err: error,
+        sisLoginId: person.sisLoginId
+      }, 'Failed to create Canvas user');
+      throw error;
+    }
+  }
+
+  /**
+   * Update an existing Canvas user account.
+   * 
+   * @param {Object} person User data object
+   * @param {String} person.sisLoginId Banner login identity
+   * @param {String} person.firstName User first name
+   * @param {String} person.lastName User last name
+   * @param {String} person.email Contact email
+   * @returns {Promise<Object>} Updated Canvas user profile
+   * @throws {Error} If update fails
+   */
+  async updateUser(person) {
+    logger.debug({
+      sisLoginId: person.sisLoginId,
+      firstName: person.firstName,
+      lastName: person.lastName
+    }, 'Updating Canvas user');
+
+    try {
+      const response = await this.client.put(`/users/sis_user_id:${person.sisLoginId}`, {
+        user: {
+          name: `${person.firstName} ${person.lastName}`,
+          short_name: `${person.firstName} ${person.lastName}`,
+          sortable_name: `${person.lastName}, ${person.firstName}`,
+          email: person.email || 'missingemail@mvsu.edu'
         }
-        else if(profile.name !== `${person.firstName} ${person.lastName}` || profile.sortable_name !== `${person.lastName}, ${person.firstName}`) {
-            // Sync account due to name change
-            return parent.updateUser(person);
-        }
-        else if(profile.primary_email !== person.email) {
-            // Sync account due to e-mail change
-            return parent.updateUser(person);
-        }
-        return profile;
+      });
+
+      logger.debug({ sisLoginId: person.sisLoginId }, 'Successfully updated Canvas user');
+      return response.data;
+    } catch (error) {
+      logger.error({
+        err: error,
+        sisLoginId: person.sisLoginId
+      }, 'Failed to update Canvas user');
+      throw error;
     }
+  }
 
-    createUser(person) {
-        Logger.info(`Creating new Canvas account`, {
-            sisLoginId: person.sisLoginId,
-            firstName: person.firstName,
-            lastName: person.lastName,
-            email: person.email
-        });
+  /**
+   * Courses
+   */
 
-        return this.client({
-            method: `POST`,
-            uri: `/accounts/1/users`,
-            form: {
-                'user[name]': `${person.firstName} ${person.lastName}`,
-                'user[short_name]': `${person.firstName} ${person.lastName}`,
-                'user[sortable_name]': `${person.lastName}, ${person.firstName}`,
-                'user[skip_registration]': 'true',
-                'user[terms_of_use]': 'true',
-                'pseudonym[unique_id]': person.sisLoginId,
-                'pseudonym[sis_user_id]': person.sisLoginId,
-                'pseudonym[skip_confirmation]': 'true',
-                'pseudonym[integration_id]': (person.cccId) ? person.cccId : undefined,
-                'enable_sis_reactivation': 'true',
-                'communication_channel[address]': (person.email) ? person.email : 'missingemail@fhda.edu',
-                'communication_channel[type]': 'email',
-                'communication_channel[skip_confirmation]': 'true'
-            }
-        })
-        .catch(error => {
-            Logger.error(`Failed to create new Canvas account`, [error, {
-                sisLoginId: person.sisLoginId,
-                firstName: person.firstName,
-                lastName: person.lastName,
-                email: person.email
-            }]);
+  /**
+   * Get a course object from Canvas by its unique ID.
+   * 
+   * @param {String|Number} id Canvas course ID
+   * @returns {Promise<Object>} Canvas course object
+   */
+  async getCourse(id) {
+    const response = await this.client.get(`/courses/${id}`);
+    return response.data;
+  }
 
-            if(error.message.includes('ID already in use')) {
-                return Promise.reject(new Error(`Failed to create new Canvas account for ${person.sisLoginId}, ${person.lastName}, ${person.firstName}. An existing account was already found in Canvas with ${person.sisLoginId} for the username.`));
-            }
-            else {
-                return Promise.reject(error);
-            }
-        });
-    }
-
-    updateUser(person) {
-        Logger.info(`Updating existing Canvas accont`, {
-            sisLoginId: person.sisLoginId,
-            firstName: person.firstName,
-            lastName: person.lastName,
-            email: person.email
-        });
-
-        return this.client({
-            method: `PUT`,
-            uri: `/users/sis_user_id:${person.sisLoginId}`,
-            form: {
-                'user[name]': person.firstName + ' ' + person.lastName,
-                'user[short_name]': person.firstName + ' ' + person.lastName,
-                'user[sortable_name]': person.lastName + ', ' + person.firstName,
-                'user[email]': (person.email) ? person.email : 'missingemail@fhda.edu'
-            }
-        })
-        .catch(error => {
-            Logger.error(`Failed to update existing Canvas account` [error, {
-                sisLoginId: person.sisLoginId,
-                firstName: person.firstName,
-                lastName: person.lastName,
-                email: person.email
-            }]);
-
-            return Promise.reject(error);
-        });
-    }
-
-    /**
-     * Courses
-     */
-
-    /**
-     * Get a course object from Canvas by its unique ID
-     * @param {String|Number} id Canvas course ID
-     * @returns {Promise} Resolved with the requested object
-     */
-    getCourse(id) {
-        return this.client
-            .get(`/courses/${id}`)
-            .promise();
-    }
-
-    /**
-     * Create a new course in Canvas with parameters set by the provided
-     * object map.
-     * @param {Object} payload Object of key-value properties following the Instructure API documentation
-     * @returns {Promise} Resolved with the newly created Canvas course object
-     */
-    createCourse(payload) {
-        return this.client({
-            method: `POST`,
-            uri: `/accounts/1/courses`,
-            form: payload
-        })
-        .promise()
-        .tap(course => {
-            Logger.verbose('Created new Canvas course', course);
-        });
-    }
-
-    /**
-     * Delete an existing course in Canvas by its unique ID.
-     * @param {String|Number} id Canvas course ID
-     * @returns {Promise} Resolved with the now deleted Canvas course object
-     */
-    deleteCourse(id) {
-        return this.getCourse(id)
-            .tap(course => {
-                return this.client({
-                    method: `DELETE`,
-                    uri: `/courses/${course.id}`,
-                    useQuerystring: true,
-                    qs: {
-                        'event': 'delete'
-                    }
-                });
-            })
-            .tap(course => {
-                Logger.info('Deleted Canvas course', course);
-            });
-    }
-
-    /**
-     * Get a list of the Canvas courses that a user is associated with,
-     * filtered by the SIS ID for a specific enrollment term.
-     * @param {String} termCode Banner term code
-     * @param {String} sisLoginId Banner login identity for the person
-     * @param {Boolean} [withSections=false] If true, perform a secondary lookup and get the Canvas section objects for the course
-     * @returns {Promise} Resolved with an array of Course objects
-     *
-     */
-    getCoursesForUser(termCode, sisLoginId, withSections=false, enrollmentType=['student']) {
-        let parent = this;
-
-        return Promise.all([
-            this.getEnrollmentTermBySisId(termCode),
-            this.requestWithPagination({
-                method: 'GET',
-                uri: `/users/sis_user_id:${sisLoginId}/courses`,
-                useQuerystring: true,
-                qs: {
-                    'state[]': ['unpublished', 'available'],
-                    'enrollment_type': enrollmentType,
-                    'per_page': '100'
-                }
-            })])
-        .spread((enrollmentTerm, courses) => {
-            // Filter result courses by enrollment term ID
-            return courses.filter(course => {
-                return course.enrollment_term_id === enrollmentTerm.id;
-            });
-        })
-        .map(course => {
-            // Skip section transform if not requested
-            if(!(withSections)) {
-                return course;
-            }
-
-            // Add promise to be fufilled with info about course sections
-            // Filter objects that do not have an SIS ID (these are typically the root course in the site)
-            course.sections = parent.client
-                .get(`/courses/${course.id}/sections`)
-                .promise()
-                .filter(section => section.sis_section_id !== null);
-
-            // Transform course with pending promises
-            return Promise.props(course);
-        });
-    }
-
-    async getCoursesForEnrollmentTerm(enrollmentTermId, state=['created', 'claimed', 'available']) {
-        // Execute request using internal pagination helper function
-        return await this.requestWithPagination({
-            method: 'GET',
-            uri: `/accounts/1/courses`,
-            useQuerystring: true,
-            qs: {
-                'per_page': '100',
-                'completed': 'false',
-                'enrollment_term_id': enrollmentTermId,
-                'state[]': state
-            }
-        });
-    }
-
-    /**
-     * Enrollment Terms
-     */
-
-    /**
-     * Get all enrollment terms defined in a Canvas college account.
-     * @returns {Promise} Resolved with an array of EnrollmentTerm objects
-     *
-     */
-    getEnrollmentTerms() {
-        return this.client
-            .get(`/accounts/1/terms`)
-            .then(response => { return response.enrollment_terms; });
-    }
-
-    /**
-     * Get a specific Canvas enrollment term by its native ID.
-     * @param {Number} id Enrollment term ID
-     * @returns {Promise} Resolved with the matching EnrollmentTerm object, or an empty array if not found
-     */
-    getEnrollmentTerm(id) {
-        return this
-            .getEnrollmentTerms()
-            .reduce((result, enrollmentTerm) => {
-                if(enrollmentTerm.id === id) {
-                    return enrollmentTerm;
-                }
-                return result;
-            });
-    }
-
-    /**
-     * Get a specific Canvas enrollment term by its SIS ID.
-     * @param {String} sisId Banner term code
-     * @returns {Promise} Resolved with the matching EnrollmentTerm object, or undefined if not found
-     */
-    async getEnrollmentTermBySisId(sisId) {
-        let enrollmentTerms = await this.getEnrollmentTerms();
-
-        // Iterate enrollment term objects, find one to match the SIS ID
-        for(let term of enrollmentTerms) {
-            if(term.sis_term_id === sisId) {
-                // Terminate the loop and return the identified enrollment term
-                return term;
-            }
-        }
-        return undefined;
-    }
-
-    /**
-     * Get a list of enrollments for a specific user, for a specific Banner
-     * SIS term, and optionally filtered by an enrollment status other than
-     * 'active'.
-     * @param {String} termCode Banner term code
-     * @param {String} sisLoginId Banner login identity for the person
-     * @param {String} [state=active] Enrollment state to filter to further narrow results
-     */
-    getEnrollmentsForUser(termCode, sisLoginId, state='active') {
-        return this.client
-            .get(`/users/sis_user_id:${sisLoginId}/enrollments`)
-            .promise()
-            .map(enrollment => {
-                // If possible, parse Banner SIS section ID to get the term and CRN
-                if(enrollment.sis_section_id) {
-                    let parsedSectionId = Common.parseSisSectionId(enrollment.sis_section_id);
-
-                    // Decorate enrollment
-                    enrollment.bannerTerm = parsedSectionId.term;
-                    enrollment.bannerCrn = parsedSectionId.crn;
-                }
-
-                // Return object
-                return enrollment;
-            })
-
-            // Filter by specific Banner term and enrollment state
-            .filter(enrollment => enrollment.bannerTerm === termCode && enrollment.enrollment_state === state);
-    }
-
-    /**
-     * Sections
-     */
-
-    /**
-     * Get a Canvas section by its unique ID
-     * @param {String|Number} id Canvas section ID
-     * @returns {Promise} Resolved with the Section object if found
-     */
-    getSection(id) {
-        return this.client
-            .get(`/sections/${id}`)
-            .catch(error => {
-                if(error.statusCode === 404) {
-                    Logger.verbose(`Could not find section ${id} in Canvas`);
-                    return null;
-                }
-                return Promise.reject(error);
-            });
-    }
-
-    async getSectionsForCourse(courseId) {
-        return await this.client
-            .get(`/courses/${courseId}/sections`);
-    }
-
-    /**
-     * Create a new Canvas section in an existing course.
-     * @param {String|Number} courseId ID for the Canvas course where the section will be created
-     * @param {String} name Name of the section (will be visible to users)
-     * @param {String} term Banner term (used in the SIS section ID)
-     * @param {String} crn Banner section CRN (used in the SIS section ID)
-     * @returns {Promise} Resolved with the newly created Section object
-     */
-    createSection(courseId, name, term, crn) {
-        let generatedSisId = `${term}:${crn}:${Random.number(4)}`;
-
-        return this.client({
-            method: `POST`,
-            uri: `/courses/${courseId}/sections`,
-            form: {
-                'course_section[name]': name,
-                'course_section[sis_section_id]': generatedSisId,
-                'course_section[integration_id]': generatedSisId
-            }
-        })
-        .promise()
-        .tap(section => {
-            // Audit log
-            Logger.verbose(`Created new Canvas section`, [{term: term, crn: crn}, section]);
-        });
-    }
-
-    /**
-     * Delete an existing Canvas section. <em>Note: this function does not take
-     * care of any enrolled students in the section. These must be deleted
-     * from the section prior to calling this API.</em>
-     * @param {String|Number} id Canvas section ID
-     * @returns {Promise} Resolved with the now deleted Section object
-     */
-    deleteSection(id) {
-        return this.client
-            .del(`/sections/${id}`)
-            .promise()
-            .tap(section => {
-                // Audit log
-                Logger.verbose(`Deleted Canvas section`, section);
-            });
-    }
-
-    /**
-     * Enrollments
-     */
-
-    /**
-     * Get an Enrollment object from Canvas.
-     * @param {String|Number} id Canvas enrollment ID
-     * @returns {Promise} Resolved with the Enrollment object if found
-     */
-    getEnrollment(id) {
-        return this.client
-            .get(`/accounts/1/enrollments/${id}`)
-            .promise();
-    }
-
-    /**
-     * Get all Enrollment objects for a Canvas course. By default, the
-     * result is limited to only active students in a course.
-     * @param {String|Number} id Canvas course ID
-     * @returns {Promise} Resolved with an array of Enrollment objects
-     */
-    async getCourseEnrollment(id, type=['StudentEnrollment'], state=['active']) {
-        // Execute request using internal pagination helper function
-        return await this.requestWithPagination({
-            method: 'GET',
-            uri: `/courses/${id}/enrollments`,
-            useQuerystring: true,
-            qs: {
-                'per_page': `100`,
-                'type[]': type,
-                'state[]': state,
-                'role[]': 'StudentEnrollment'
-            }
-        });
-    }
-
-    /**
-     * Get all student Enrollment objects for an existing Canvas section.
-     * @param {String|Number} id Canvas section ID
-     * @returns {Promise} Resolved with an array of Enrollment objects
-     */
-    async getSectionEnrollment(id, type=['StudentEnrollment'], state=['active']) {
-        // Execute request using internal pagination helper function
-        return await this.requestWithPagination({
-            method: 'GET',
-            uri: `/sections/${id}/enrollments`,
-            useQuerystring: true,
-            qs: {
-                'per_page': `100`,
-                'type[]': type,
-                'state[]': state
-            }
-        });
-    }
-
-    /**
-     * Enroll an instructor into an existing Canvas course.
-     * @param {String|Number} courseId Canvas course ID
-     * @param {String|Number} userId Canvas user account ID
-     * @returns {Promise} Resolved with the new instructor Enrollment object
-     */
-    enrollInstructor(courseId, userId) {
-        return this.client({
-            method: `POST`,
-            uri: `/courses/${courseId}/enrollments`,
-            form: {
-                'enrollment[user_id]': userId,
-                'enrollment[type]': 'TeacherEnrollment',
-                'enrollment[enrollment_state]': 'active',
-                'enrollment[notify]': 'false'
-            }
-        })
-        .promise()
-        .tap(enrollment => {
-            Logger.verbose(`Enrolled instructor into Canvas course`, enrollment);
-        });
-    }
-
-    enrollInstructorSection(sectionId, userId) {
-        return this.client({
-            method: `POST`,
-            uri: `/sections/${sectionId}/enrollments`,
-            form: {
-                'enrollment[user_id]': userId,
-                'enrollment[type]': 'TeacherEnrollment',
-                'enrollment[enrollment_state]': 'active',
-                'enrollment[notify]': 'false'
-            }
-        })
-        .promise()
-        .tap(enrollment => {
-            Logger.verbose(`Enrolled instructor into Canvas section`, enrollment);
-        });
-    }
-
-    /**
-     * Enroll a student into an existing Canvas section.
-     * @param {String|Number} sectionId Canvas section ID
-     * @param {String|Number} userId Canvas user account ID
-     * @returns {Promise} Resolved with the new student Enrollment object
-     */
-    enrollStudent(sectionId, userId) {
-        return this.client({
-            method: `POST`,
-            uri: `/sections/${sectionId}/enrollments`,
-            form: {
-                'enrollment[user_id]': userId,
-                'enrollment[type]': 'StudentEnrollment',
-                'enrollment[enrollment_state]': 'active',
-                'enrollment[notify]': 'false'
-            }
-        })
-        .promise()
-        .tap(enrollment => {
-            Logger.verbose(`Enrolled student into Canvas course`, enrollment);
-        });
-    }
-
-    /**
-     * Drop a student from an existing Canvas section. Dropping a student means
-     * inactivating their enrollment in Canvas. This leaves the door open for
-     * a student to be re-enrolled in the class without losing any prior work.
-     * @param {Object} enrollment The enrollment in Canvas to inactivate
-     * @returns {Promise} Resolved with now inactivated student Enrollment object
-     */
-    dropStudent(enrollment) {
-        // Execute enrollment inactivate API call
-        return this.client({
-            method: 'DELETE',
-            uri: `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
-            form: {
-                'task': 'inactivate'
-            }
-        })
-        .promise()
-        .tap(enrollment => {
-            Logger.verbose(`Dropped student from Canvas section`, enrollment);
-        });
-    }
-
-    /**
-     * Delete a student from an existing Canvas section. Deleting a student
-     * means any of record of them in the section, including prior work, is
-     * completely removed and cannot be restored.
-     * @param {Object} enrollment The enrollment in Canvas to delete
-     * @returns {Promise} Resolved with now deleted student Enrollment object
-     */
-    deleteStudent(enrollment) {
-        // Execute enrollment delete API call
-        return this.client({
-            method: 'DELETE',
-            uri: `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
-            form: {
-                'task': 'delete'
-            }
-        })
-        .promise()
-        .tap(enrollment => {
-            Logger.verbose(`Dropped student from Canvas section`, enrollment);
-        });
-    }
-
-    /**
-     * Mark a student enrollment concluded in a Canvas course. Does not delete
-     * the student from the course, and puts their access to the course into
-     * read-only mode.
-     * @param {Object} enrollment The enrollment in Canvas to conclude
-     * @returns {Promise} Resolved when operation is complete
-     */
-    async concludeStudent(enrollment) {
-        await this.client({
-            method: 'DELETE',
-            uri: `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
-            form: {
-                'task': 'conclude'
-            }
-        });
-
-        Logger.verbose(`Concluded student enrollment`, enrollment);
-    }
-
-    /**
-     * Helper function to look up and delete all active student enrollments
-     * from an existing Canvas section.
-     * @param {String} id Canvas section object ID
-     * @returns {Promise} Resolved with an array of the deleted student Enrollment objects
-     */
-    deleteSectionEnrollments(id) {
-        let parent = this;
-
-        // Step 1: List all student enrollments for the section
-        return this.getSectionEnrollment(id)
-            .promise()
-
-            // Step 2: Remove each enrollment from the section
-            .map(enrollment => {
-                return parent.deleteStudent(enrollment);
-            }, Common.concurrency.MULTI)
-
-            .tap(enrollments => {
-                // Validate that enrollment objects existed
-                if(enrollments.length > 0) {
-                    // Audit log
-                    Logger.info(`Completed removal of all enrolled students from Canvas section`, {
-                        count: enrollments.length,
-                        sisCourseId: enrollments[0].sis_course_id,
-                        sisSectionId: enrollments[0].sis_section_id
-                    });
-                }
-            });
-    }
-
-    /**
-     * Student Grading and Scoring
-     * 
-     */
-
-     /**
-      * Lookup all of the student enrollments in a course, and return only
-      * relevant student information along with their final score or grade.
-      * @param {String} id Canvas course ID to lookup.
-      */
-    async getFinalCourseGrades(id) {
-        // Get enrollment records
-        let enrollments = await this.getCourseEnrollment(id);
-
-        // Limit to only records that contain valid data
-        return enrollments.filter(enrollment => enrollment.grades.final_score > 0 && enrollment.sis_user_id !== null);
-    }
-
-    /*
-    async getFinalSectionGrades(id) {
-        // TODO: Develop later
-    }
-    */
-
-    /**
-     * User custom data
-     */
-
-    async setCustomData(userId, namespace, scope, data) {
-        await this.client({
-            method: 'PUT',
-            uri: `/users/59/custom_data/${scope}`,
-            form: {
-                ns: namespace,
-                data: data
-            }
-        });
-    }
-
-    async getCustomData(userId, namespace, scope) {
-        try {
-            // Execute GET request to fetch custom data
-            let result = await this.client({
-                method: 'GET',
-                uri: `/users/59/custom_data/${scope}`,
-                qs: {
-                    ns: namespace
-                }
-            });
-
-            // Return data field
-            return result.data;
-        }
-        catch(error) {
-            // If the custom data point is missing, simply return null to the caller
-            if(error.error.message === 'no data for scope') {
-                return null;
-            }
-            
-            // Raise an error condition for every other outcome
-            throw error;
-        }
-    }
-
-    /*
-     * Content Migrations
-     */
-
-    /**
-     * Get a list of courses owned by a user that would make for ideal sources
-     * for setting up an automatic content migration into a new course.
-     * @param {String} sisLoginId Banner login identity for the person
-     * @returns {Promise|Array} Resolved with a list of potential courses
-     */
-    listMigrationSources(sisLoginId) {
-        return this.client({
-            method: `GET`,
-            uri: `/users/sis_user_id:${sisLoginId}/courses`,
-            qs: {
-                'include[]': 'term',
-                'state[]': ['unpublished', 'available'],
-                'per_page': '250',
-            }
-        })
-        .promise();
-    }
+  /**
+   * Create a new course in Canvas.
+   * 
+   * @param {Object} payload Course data following Canvas API specification
+   * @returns {Promise<Object>} Newly created Canvas course object
+   */
+  async createCourse(payload) {
+    logger.debug({ payload }, 'Creating Canvas course');
     
-    /**
-     * List active migration tasks for a Canvas course. Active means the workflow
-     * status is not "completed".
-     * @param {String} courseId Canvas course ID
-     * @returns {Promise|Array} Resolved with list of active migration tasks
-     */
-    listActiveMigrations(courseId) {
-        return this.client
-            .get(`/courses/${courseId}/content_migrations`)
-            .promise()
-            .filter(migration => migration.workflow_state !== 'completed');
+    try {
+      const response = await this.client.post('/accounts/1/courses', { course: payload });
+      logger.info({ courseId: response.data.id }, 'Successfully created Canvas course');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, payload }, 'Failed to create Canvas course');
+      throw error;
     }
-    
-    /**
-     * Create a new migration task using an existing course site as the course,
-     * and targeting another existing course site that is presumed empty. 
-     * @param {String} fromCourseId Canvas course ID for the source
-     * @param {String} toCourseId Canvas course ID for the target
-     * @returns {Promise} Resolved when the migration task was created
-     */
-    createMigration(fromCourseId, toCourseId) {
-        return this.client({
-            method: `POST`,
-            uri: `/courses/${toCourseId}/content_migrations`,
-            form: {
-                'migration_type': 'course_copy_importer',
-                'settings[source_course_id]': fromCourseId
-            }
+  }
+
+  /**
+   * Delete an existing course from Canvas.
+   * 
+   * @param {String|Number} id Canvas course ID
+   * @returns {Promise<Object>} Deleted course object
+   */
+  async deleteCourse(id) {
+    try {
+      const course = await this.getCourse(id);
+      
+      await this.client.delete(`/courses/${course.id}`, {
+        params: { event: 'delete' }
+      });
+
+      logger.info({ courseId: id }, 'Successfully deleted Canvas course');
+      return course;
+    } catch (error) {
+      logger.error({ err: error, courseId: id }, 'Failed to delete Canvas course');
+      throw error;
+    }
+  }
+
+  /**
+   * Get courses for a user in a specific enrollment term.
+   * 
+   * @param {String} termCode Banner term code
+   * @param {String} sisLoginId Banner login identity
+   * @param {Boolean} [withSections=false] Include course sections in result
+   * @param {Array} [enrollmentType=['student']] Enrollment types to filter
+   * @returns {Promise<Array>} Array of Canvas course objects
+   */
+  async getCoursesForUser(termCode, sisLoginId, withSections = false, enrollmentType = ['student']) {
+    try {
+      // Fetch enrollment term to get Canvas term ID
+      const enrollmentTerm = await this.getEnrollmentTermBySisId(termCode);
+      
+      if (!enrollmentTerm) {
+        throw new Error(`Enrollment term ${termCode} not found in Canvas`);
+      }
+
+      // Fetch user's courses
+      const courses = await this.requestWithPagination({
+        method: 'GET',
+        url: `/users/sis_user_id:${sisLoginId}/courses`,
+        params: {
+          state: ['unpublished', 'available'],
+          enrollment_type: enrollmentType,
+          per_page: 100
+        }
+      });
+
+      // Filter by enrollment term
+      const filteredCourses = courses.filter(course => course.enrollment_term_id === enrollmentTerm.id);
+
+      // Optionally fetch sections for each course
+      if (withSections) {
+        return Promise.all(
+          filteredCourses.map(async (course) => {
+            const sections = await this.getSectionsForCourse(course.id);
+            return {
+              ...course,
+              sections: sections.filter(section => section.sis_section_id !== null)
+            };
+          })
+        );
+      }
+
+      return filteredCourses;
+    } catch (error) {
+      logger.error({
+        err: error,
+        termCode,
+        sisLoginId
+      }, 'Failed to fetch courses for user');
+      throw error;
+    }
+  }
+
+  /**
+   * Get all courses in an enrollment term.
+   * 
+   * @param {Number} enrollmentTermId Canvas enrollment term ID
+   * @param {Array} [state=['created','claimed','available']] Course states to include
+   * @returns {Promise<Array>} Array of Canvas course objects
+   */
+  async getCoursesForEnrollmentTerm(enrollmentTermId, state = ['created', 'claimed', 'available']) {
+    return this.requestWithPagination({
+      method: 'GET',
+      url: '/accounts/1/courses',
+      params: {
+        per_page: 100,
+        completed: false,
+        enrollment_term_id: enrollmentTermId,
+        state
+      }
+    });
+  }
+
+  /**
+   * Enrollment Terms
+   */
+
+  /**
+   * Get all enrollment terms defined in Canvas.
+   * 
+   * @returns {Promise<Array>} Array of enrollment term objects
+   */
+  async getEnrollmentTerms() {
+    try {
+      const response = await this.client.get('/accounts/1/terms');
+      return response.data.enrollment_terms || [];
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to fetch enrollment terms');
+      throw error;
+    }
+  }
+
+  /**
+   * Get a specific enrollment term by Canvas ID.
+   * 
+   * @param {Number} id Canvas enrollment term ID
+   * @returns {Promise<Object|undefined>} Enrollment term object or undefined if not found
+   */
+  async getEnrollmentTerm(id) {
+    const terms = await this.getEnrollmentTerms();
+    return terms.find(term => term.id === id);
+  }
+
+  /**
+   * Get a specific enrollment term by SIS ID (Banner term code).
+   * 
+   * @param {String} sisId Banner term code (SIS term ID)
+   * @returns {Promise<Object|undefined>} Enrollment term object or undefined if not found
+   */
+  async getEnrollmentTermBySisId(sisId) {
+    try {
+      const terms = await this.getEnrollmentTerms();
+      return terms.find(term => term.sis_term_id === sisId);
+    } catch (error) {
+      logger.error({ sisId }, 'Failed to fetch enrollment term by SIS ID');
+      throw error;
+    }
+  }
+
+  /**
+   * Get enrollments for a specific user.
+   * 
+   * @param {String} termCode Banner term code
+   * @param {String} sisLoginId Banner login identity
+   * @param {String} [state='active'] Enrollment state filter
+   * @returns {Promise<Array>} Array of enrollment objects filtered by term and state
+   */
+  async getEnrollmentsForUser(termCode, sisLoginId, state = 'active') {
+    try {
+      const response = await this.client.get(`/users/sis_user_id:${sisLoginId}/enrollments`);
+      
+      return response.data
+        .map(enrollment => {
+          // Parse Banner SIS section ID if present
+          if (enrollment.sis_section_id) {
+            const parsed = Common.parseSisSectionId(enrollment.sis_section_id);
+            return {
+              ...enrollment,
+              bannerTerm: parsed.term,
+              bannerCrn: parsed.crn
+            };
+          }
+          return enrollment;
         })
-        .promise();
+        .filter(enrollment => 
+          enrollment.bannerTerm === termCode && 
+          enrollment.enrollment_state === state
+        );
+    } catch (error) {
+      logger.error({
+        err: error,
+        termCode,
+        sisLoginId
+      }, 'Failed to fetch user enrollments');
+      throw error;
     }
+  }
 
-    async requestWithPagination(requestOpts) {
-        let finalResult = [];
-        let hasPagesRemaining = false;
-        // REM let paginationUrl = null;
-        let requestedPageCount = 0;
-        let totalPages = 1;
+  /**
+   * Sections
+   */
 
-        // Parse page count from request
-        if(requestOpts.qs['per_page']) {
-            requestedPageCount = parseInt(requestOpts.qs['per_page']);
-        }
-        else if(requestOpts.form['per_page']) {
-            requestedPageCount = parseInt(requestOpts.form['per_page']);
-        }
-
-        // Fetch the initial page
-        let pageResponse = await this.client(
-            // Enforce sensible defaults so that pagination can function properly
-            Object.assign(requestOpts, {
-                resolveWithFullResponse: true,
-            }));
-
-        // Append internal result array
-        finalResult = finalResult.concat(pageResponse.body); 
-        Logger.debug(`Fetched page ${totalPages}, entry count: ${pageResponse.body.length}, page count per request: ${requestedPageCount}`);
-
-        // Parse pagination orders
-        let paginationOrders = this.parseCanvasPagination(pageResponse.headers.link);
-        hasPagesRemaining = paginationOrders.next !== undefined;
-
-        // Continue fetching additional pages if possible
-        while(hasPagesRemaining) {            
-            Logger.debug(`Next page still available`, {
-                hasPagesRemaining: hasPagesRemaining,
-                orders: paginationOrders
-            });
-            totalPages++;            
-
-            // Fetch next page
-            pageResponse = await this.client({
-                method: requestOpts.method,
-                baseUrl: null,
-                uri: paginationOrders.next,
-                resolveWithFullResponse: true
-            });
-
-            // Append internal result array
-            finalResult = finalResult.concat(pageResponse.body);
-            Logger.debug(`Fetched page ${totalPages}, entry count: ${pageResponse.body.length}, page count per request: ${requestedPageCount}`);
-
-            // Parse pagination orders
-            paginationOrders = this.parseCanvasPagination(pageResponse.headers.link);
-            hasPagesRemaining = paginationOrders.next !== undefined;
-        }
-        Logger.debug(`Completed fetching pages`);
-        return finalResult;   
+  /**
+   * Get a Canvas section by its unique ID.
+   * 
+   * @param {String|Number} id Canvas section ID
+   * @returns {Promise<Object|null>} Section object or null if not found
+   */
+  async getSection(id) {
+    try {
+      const response = await this.client.get(`/sections/${id}`);
+      return response.data;
+    } catch (error) {
+      if (error.response?.status === 404) {
+        logger.debug({ sectionId: id }, 'Section not found in Canvas');
+        return null;
+      }
+      throw error;
     }
+  }
 
-    /**
-     * Utility function to parse content from a standard formatted HTTP Link
-     * header, and transform the output into a simple key-value object
-     * where rel: url.
-     * @param {String} linkHeader String content of the Link header from an HTTP request
-     * @returns {Object} One or more links mapped to the rel name
-     */
-    parseCanvasPagination(linkHeader) {
-        return HttpLinkHeader
-            .parse(linkHeader)
-            .refs
-            .reduce((result, ref) => {
-                result[ref.rel] = ref.uri;
-                return result;
-            }, {});
-    }   
+  /**
+   * Get all sections for a course.
+   * 
+   * @param {String|Number} courseId Canvas course ID
+   * @returns {Promise<Array>} Array of section objects
+   */
+  async getSectionsForCourse(courseId) {
+    try {
+      const response = await this.client.get(`/courses/${courseId}/sections`);
+      return response.data;
+    } catch (error) {
+      logger.error({ courseId }, 'Failed to fetch course sections');
+      throw error;
+    }
+  }
 
+  /**
+   * Create a new section in a Canvas course.
+   * 
+   * @param {String|Number} courseId Canvas course ID
+   * @param {String} name Section name (visible to users)
+   * @param {String} term Banner term code
+   * @param {String} crn Banner course reference number
+   * @returns {Promise<Object>} Newly created section object
+   */
+  async createSection(courseId, name, term, crn) {
+    // Generate a 4-digit random suffix for uniqueness
+    const randomSuffix = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+    const sisId = `${term}:${crn}:${randomSuffix}`;
+
+    logger.debug({
+      courseId,
+      name,
+      term,
+      crn,
+      sisId
+    }, 'Creating Canvas section');
+
+    try {
+      const response = await this.client.post(`/courses/${courseId}/sections`, {
+        course_section: {
+          name,
+          sis_section_id: sisId,
+          integration_id: sisId
+        }
+      });
+
+      logger.info({ sectionId: response.data.id, sisId }, 'Successfully created Canvas section');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, courseId, name }, 'Failed to create Canvas section');
+      throw error;
+    }
+  }
+
+  /**
+   * Delete a section from Canvas.
+   * Note: Students must be removed from section before deletion.
+   * 
+   * @param {String|Number} id Canvas section ID
+   * @returns {Promise<Object>} Deleted section object
+   */
+  async deleteSection(id) {
+    logger.debug({ sectionId: id }, 'Deleting Canvas section');
+
+    try {
+      const response = await this.client.delete(`/sections/${id}`);
+      logger.info({ sectionId: id }, 'Successfully deleted Canvas section');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, sectionId: id }, 'Failed to delete Canvas section');
+      throw error;
+    }
+  }
+
+  /**
+   * Enrollments
+   */
+
+  /**
+   * Get an enrollment object from Canvas.
+   * 
+   * @param {String|Number} id Canvas enrollment ID
+   * @returns {Promise<Object>} Enrollment object
+   */
+  async getEnrollment(id) {
+    const response = await this.client.get(`/accounts/1/enrollments/${id}`);
+    return response.data;
+  }
+
+  /**
+   * Get all student enrollments in a course.
+   * 
+   * @param {String|Number} courseId Canvas course ID
+   * @param {Array} [type=['StudentEnrollment']] Enrollment types to include
+   * @param {Array} [state=['active']] Enrollment states to include
+   * @returns {Promise<Array>} Array of enrollment objects
+   */
+  async getCourseEnrollment(courseId, type = ['StudentEnrollment'], state = ['active']) {
+    return this.requestWithPagination({
+      method: 'GET',
+      url: `/courses/${courseId}/enrollments`,
+      params: {
+        per_page: 100,
+        type,
+        state,
+        role: 'StudentEnrollment'
+      }
+    });
+  }
+
+  /**
+   * Get all student enrollments in a section.
+   * 
+   * @param {String|Number} sectionId Canvas section ID
+   * @param {Array} [type=['StudentEnrollment']] Enrollment types
+   * @param {Array} [state=['active']] Enrollment states
+   * @returns {Promise<Array>} Array of enrollment objects
+   */
+  async getSectionEnrollment(sectionId, type = ['StudentEnrollment'], state = ['active']) {
+    return this.requestWithPagination({
+      method: 'GET',
+      url: `/sections/${sectionId}/enrollments`,
+      params: {
+        per_page: 100,
+        type,
+        state
+      }
+    });
+  }
+
+  /**
+   * Enroll an instructor in a course.
+   * 
+   * @param {String|Number} courseId Canvas course ID
+   * @param {String|Number} userId Canvas user ID
+   * @returns {Promise<Object>} New enrollment object
+   */
+  async enrollInstructor(courseId, userId) {
+    logger.debug({ courseId, userId }, 'Enrolling instructor in course');
+
+    try {
+      const response = await this.client.post(`/courses/${courseId}/enrollments`, {
+        enrollment: {
+          user_id: userId,
+          type: 'TeacherEnrollment',
+          enrollment_state: 'active',
+          notify: false
+        }
+      });
+
+      logger.debug({ courseId, userId }, 'Successfully enrolled instructor');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, courseId, userId }, 'Failed to enroll instructor');
+      throw error;
+    }
+  }
+
+  /**
+   * Enroll an instructor in a section.
+   * 
+   * @param {String|Number} sectionId Canvas section ID
+   * @param {String|Number} userId Canvas user ID
+   * @returns {Promise<Object>} New enrollment object
+   */
+  async enrollInstructorSection(sectionId, userId) {
+    logger.debug({ sectionId, userId }, 'Enrolling instructor in section');
+
+    try {
+      const response = await this.client.post(`/sections/${sectionId}/enrollments`, {
+        enrollment: {
+          user_id: userId,
+          type: 'TeacherEnrollment',
+          enrollment_state: 'active',
+          notify: false
+        }
+      });
+
+      logger.debug({ sectionId, userId }, 'Successfully enrolled instructor in section');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, sectionId, userId }, 'Failed to enroll instructor in section');
+      throw error;
+    }
+  }
+
+  /**
+   * Enroll a student in a section.
+   * 
+   * @param {String|Number} sectionId Canvas section ID
+   * @param {String|Number} userId Canvas user ID
+   * @returns {Promise<Object>} New enrollment object
+   */
+  async enrollStudent(sectionId, userId) {
+    logger.debug({ sectionId, userId }, 'Enrolling student in section');
+
+    try {
+      const response = await this.client.post(`/sections/${sectionId}/enrollments`, {
+        enrollment: {
+          user_id: userId,
+          type: 'StudentEnrollment',
+          enrollment_state: 'active',
+          notify: false
+        }
+      });
+
+      logger.debug({ sectionId, userId }, 'Successfully enrolled student');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, sectionId, userId }, 'Failed to enroll student');
+      throw error;
+    }
+  }
+
+  /**
+   * Drop a student from a course (inactivate enrollment).
+   * Allows re-enrollment without losing prior work.
+   * 
+   * @param {Object} enrollment Enrollment object
+   * @param {Number} enrollment.course_id Canvas course ID
+   * @param {Number} enrollment.id Canvas enrollment ID
+   * @returns {Promise<Object>} Updated enrollment object
+   */
+  async dropStudent(enrollment) {
+    logger.debug({ enrollmentId: enrollment.id }, 'Dropping student from course');
+
+    try {
+      const response = await this.client.delete(
+        `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
+        { params: { task: 'inactivate' } }
+      );
+
+      logger.debug({ enrollmentId: enrollment.id }, 'Successfully dropped student');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, enrollmentId: enrollment.id }, 'Failed to drop student');
+      throw error;
+    }
+  }
+
+  /**
+   * Delete a student from a course (permanent removal).
+   * Removes all record including prior work and grades.
+   * 
+   * @param {Object} enrollment Enrollment object
+   * @param {Number} enrollment.course_id Canvas course ID
+   * @param {Number} enrollment.id Canvas enrollment ID
+   * @returns {Promise<Object>} Updated enrollment object
+   */
+  async deleteStudent(enrollment) {
+    logger.debug({ enrollmentId: enrollment.id }, 'Deleting student from course');
+
+    try {
+      const response = await this.client.delete(
+        `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
+        { params: { task: 'delete' } }
+      );
+
+      logger.debug({ enrollmentId: enrollment.id }, 'Successfully deleted student');
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, enrollmentId: enrollment.id }, 'Failed to delete student');
+      throw error;
+    }
+  }
+
+  /**
+   * Conclude a student enrollment (read-only access).
+   * Does not delete student from course.
+   * 
+   * @param {Object} enrollment Enrollment object
+   * @param {Number} enrollment.course_id Canvas course ID
+   * @param {Number} enrollment.id Canvas enrollment ID
+   * @returns {Promise<void>}
+   */
+  async concludeStudent(enrollment) {
+    logger.debug({ enrollmentId: enrollment.id }, 'Concluding student enrollment');
+
+    try {
+      await this.client.delete(
+        `/courses/${enrollment.course_id}/enrollments/${enrollment.id}`,
+        { params: { task: 'conclude' } }
+      );
+
+      logger.debug({ enrollmentId: enrollment.id }, 'Successfully concluded student enrollment');
+    } catch (error) {
+      logger.error({ err: error, enrollmentId: enrollment.id }, 'Failed to conclude student enrollment');
+      throw error;
+    }
+  }
+
+  /**
+   * Delete all student enrollments from a section.
+   * 
+   * @param {String|Number} sectionId Canvas section ID
+   * @returns {Promise<Array>} Array of deleted enrollment objects
+   */
+  async deleteSectionEnrollments(sectionId) {
+    logger.debug({ sectionId }, 'Deleting all enrollments from section');
+
+    try {
+      const enrollments = await this.getSectionEnrollment(sectionId);
+
+      // Delete each enrollment
+      const deleted = await Promise.all(
+        enrollments.map(enrollment => this.deleteStudent(enrollment))
+      );
+
+      if (deleted.length > 0) {
+        logger.info({
+          count: deleted.length,
+          sectionId
+        }, 'Completed deletion of all section enrollments');
+      }
+
+      return deleted;
+    } catch (error) {
+      logger.error({ err: error, sectionId }, 'Failed to delete section enrollments');
+      throw error;
+    }
+  }
+
+  /**
+   * User custom data
+   */
+
+  /**
+   * Set custom data for a user.
+   * 
+   * @param {Number} userId Canvas user ID
+   * @param {String} namespace Custom data namespace
+   * @param {String} scope Custom data scope
+   * @param {Object} data Custom data object
+   * @returns {Promise<void>}
+   */
+  async setCustomData(userId, namespace, scope, data) {
+    logger.debug({ userId, namespace, scope }, 'Setting custom user data');
+
+    try {
+      await this.client.put(`/users/${userId}/custom_data/${scope}`, {
+        ns: namespace,
+        data
+      });
+
+      logger.debug({ userId, namespace, scope }, 'Successfully set custom data');
+    } catch (error) {
+      logger.error({ err: error, userId }, 'Failed to set custom data');
+      throw error;
+    }
+  }
+
+  /**
+   * Get custom data for a user.
+   * 
+   * @param {Number} userId Canvas user ID
+   * @param {String} namespace Custom data namespace
+   * @param {String} scope Custom data scope
+   * @returns {Promise<Object|null>} Custom data object or null if not found
+   */
+  async getCustomData(userId, namespace, scope) {
+    try {
+      const response = await this.client.get(`/users/${userId}/custom_data/${scope}`, {
+        params: { ns: namespace }
+      });
+
+      return response.data?.data || null;
+    } catch (error) {
+      if (error.response?.data?.message === 'no data for scope') {
+        logger.debug({ userId, namespace, scope }, 'No custom data found for scope');
+        return null;
+      }
+
+      logger.error({ err: error, userId }, 'Failed to fetch custom data');
+      throw error;
+    }
+  }
+
+  /**
+   * Content Migrations
+   */
+
+  /**
+   * List courses available as migration sources for a user.
+   * 
+   * @param {String} sisLoginId Banner login identity
+   * @returns {Promise<Array>} Array of course objects
+   */
+  async listMigrationSources(sisLoginId) {
+    try {
+      const response = await this.client.get(`/users/sis_user_id:${sisLoginId}/courses`, {
+        params: {
+          include: ['term'],
+          state: ['unpublished', 'available'],
+          per_page: 250
+        }
+      });
+
+      return response.data;
+    } catch (error) {
+      logger.error({ err: error, sisLoginId }, 'Failed to list migration sources');
+      throw error;
+    }
+  }
+
+  /**
+   * List active migration tasks for a course.
+   * 
+   * @param {String|Number} courseId Canvas course ID
+   * @returns {Promise<Array>} Array of active migration task objects
+   */
+  async listActiveMigrations(courseId) {
+    try {
+      const response = await this.client.get(`/courses/${courseId}/content_migrations`);
+      
+      return response.data.filter(migration => migration.workflow_state !== 'completed');
+    } catch (error) {
+      logger.error({ err: error, courseId }, 'Failed to list active migrations');
+      throw error;
+    }
+  }
+
+  /**
+   * Create a content migration task between two courses.
+   * 
+   * @param {String|Number} fromCourseId Source course ID
+   * @param {String|Number} toCourseId Target course ID
+   * @returns {Promise<Object>} Migration task object
+   */
+  async createMigration(fromCourseId, toCourseId) {
+    logger.debug({ fromCourseId, toCourseId }, 'Creating course content migration');
+
+    try {
+      const response = await this.client.post(`/courses/${toCourseId}/content_migrations`, {
+        migration_type: 'course_copy_importer',
+        settings: {
+          source_course_id: fromCourseId
+        }
+      });
+
+      logger.info({ migrationId: response.data.id, fromCourseId, toCourseId }, 'Migration created');
+      return response.data;
+    } catch (error) {
+      logger.error({
+        err: error,
+        fromCourseId,
+        toCourseId
+      }, 'Failed to create content migration');
+      throw error;
+    }
+  }
+
+  /**
+   * Helper Functions
+   */
+
+  /**
+   * Execute a paginated Canvas API request following RFC 5988 Link header.
+   * Automatically fetches all pages and concatenates results.
+   * 
+   * @param {Object} requestOpts Axios request configuration
+   * @param {String} requestOpts.method HTTP method (GET, POST, etc)
+   * @param {String} requestOpts.url Request URL path
+   * @param {Object} [requestOpts.params] Query parameters
+   * @param {Object} [requestOpts.data] Request body data
+   * @returns {Promise<Array>} Concatenated results from all pages
+   */
+  async requestWithPagination(requestOpts) {
+    const results = [];
+    let nextUrl = null;
+    let pageCount = 0;
+
+    try {
+      // Fetch first page
+      let response = await this.client.request({
+        ...requestOpts,
+        method: requestOpts.method || 'GET',
+        validateStatus: () => true // Don't throw on any status
+      });
+
+      if (response.status >= 400) {
+        throw new Error(`Canvas API error: ${response.status} ${response.statusText}`);
+      }
+
+      results.push(...response.data);
+      pageCount++;
+
+      logger.debug({
+        pageCount,
+        entriesThisPage: response.data.length,
+        totalSoFar: results.length
+      }, 'Fetched Canvas API page');
+
+      // Parse Link header for next page
+      const linkHeader = response.headers.link;
+      if (linkHeader) {
+        const pagination = this.parseCanvasPagination(linkHeader);
+        nextUrl = pagination.next;
+      }
+
+      // Fetch remaining pages
+      while (nextUrl) {
+        response = await this.client.get(nextUrl);
+        results.push(...response.data);
+        pageCount++;
+
+        logger.debug({
+          pageCount,
+          entriesThisPage: response.data.length,
+          totalSoFar: results.length
+        }, 'Fetched Canvas API page');
+
+        // Parse Link header for next page
+        const linkHeader = response.headers.link;
+        if (linkHeader) {
+          const pagination = this.parseCanvasPagination(linkHeader);
+          nextUrl = pagination.next;
+        } else {
+          nextUrl = null;
+        }
+      }
+
+      logger.debug({ totalPages: pageCount, totalResults: results.length }, 'Completed paginated request');
+      return results;
+    } catch (error) {
+      logger.error({
+        err: error,
+        pageCount,
+        resultsCollected: results.length,
+        url: requestOpts.url
+      }, 'Error during paginated request');
+      throw error;
+    }
+  }
+
+  /**
+   * Parse RFC 5988 Link header for pagination URLs.
+   * Converts Link header into object mapping rel names to URLs.
+   * 
+   * Example header:
+   * </api/v1/courses?page=2>; rel="next",</api/v1/courses?page=1>; rel="prev",</api/v1/courses?page=10>; rel="last"
+   * 
+   * @param {String} linkHeader HTTP Link header content
+   * @returns {Object} Object mapping rel names (next, prev, first, last) to URLs
+   */
+  parseCanvasPagination(linkHeader) {
+    if (!linkHeader) return {};
+
+    try {
+      const parsed = HttpLinkHeader.parse(linkHeader);
+      return parsed.refs.reduce((acc, ref) => {
+        acc[ref.rel] = ref.uri;
+        return acc;
+      }, {});
+    } catch (error) {
+      logger.warn({ linkHeader }, 'Failed to parse Link header');
+      return {};
+    }
+  }
 }
 
 module.exports = CanvasApiClient;

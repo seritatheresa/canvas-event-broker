@@ -31,7 +31,8 @@
 'use strict';
 let CollegeManager = require('../../CollegeManager.js');
 let Lodash = require('lodash');
-let Logger = require('fhda-pubsub-logging')('ws.action.migration.get-candidates');
+// Use global logger set in Main.js
+let Logger = global.logger;
 let WebsocketUtils = require('../../WebsocketUtils.js');
 
 /**

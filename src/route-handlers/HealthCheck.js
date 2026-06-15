@@ -1,6 +1,8 @@
 'use strict';
 let BannerDatabase = require('../BannerDatabase.js');
-let Logger = require('fhda-pubsub-logging')('health-check');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 /**
  * Provide a simple route as a health check to ensure that database

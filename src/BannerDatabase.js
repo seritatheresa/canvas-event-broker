@@ -6,8 +6,10 @@
  */
 
 let Config = require('config');
-let Logger = require('fhda-pubsub-logging')('banner');
 let Oracle = require('oracledb');
+
+// Use global logger set in Main.js
+let Logger;
 
 /**
  * Helper function to get a fresh connection to Banner from the connection
@@ -37,9 +39,18 @@ function sql(statement, params={}, options={}) {
     let connection; 
 
     return getConnection()
-        .then(connectionRef => { connection = connectionRef; })
-        .then(() => connection.execute(statement, params, options))
-        .finally(() => connection.close());
+        .then(connectionRef => { 
+            connection = connectionRef;
+            if (!connection) {
+                throw new Error('Failed to acquire database connection from pool');
+            }
+            return connection.execute(statement, params, options);
+        })
+        .finally(() => {
+            if (connection) {
+                return connection.close();
+            }
+        });
 }
 
 /**
@@ -67,6 +78,13 @@ function unwrapRows(result) {
  * Module initialization
  */
 
+// Initialize logger from global context (set in Main.js), or create a fallback
+if (!global.logger) {
+    const pino = require('pino');
+    global.logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+}
+Logger = global.logger;
+
 // Set driver-level defaults
 Oracle.autoCommit = true;
 Oracle.maxRows = 100000;
@@ -76,11 +94,12 @@ Oracle.outFormat = Oracle.OBJECT;
 let oraclePool = Oracle.createPool(Object.assign({}, Config.oracle.banner))
     .then(() => {
         Logger.info(`Created Oracle connection pool to Banner`, {
-            instance: Config.oracle.banner.connectString
+            instance: Config.oracle.banner.connectionString
         });
     })
     .catch(error => {
         Logger.error(`An error occurred while creating the Banner connection pool`, error);
+        throw error;
     });
 
 // Module exports

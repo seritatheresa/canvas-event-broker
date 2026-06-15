@@ -9,7 +9,9 @@
 'use strict';
 let Config = require('config');
 let College = require('./College.js');
-let Logger = require('fhda-pubsub-logging')('college-manager');
+
+// Use global logger set in Main.js
+let Logger = global.logger;
 
 /**
  * Module initialization
