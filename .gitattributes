@@ -1,0 +1,20 @@
+# Normalize all text files to LF on commit
+* text=auto eol=lf
+
+# Explicitly declare common file types
+*.js    text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+*.sql   text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.sh    text eol=lf
+*.txt   text eol=lf
+*.ps1   text eol=lf
+Makefile text eol=lf
+
+# Binary files - no conversion
+*.png   binary
+*.jpg   binary
+*.pdf   binary
+*.xlsx  binary
