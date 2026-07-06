@@ -41,6 +41,7 @@
     "sinon": "^19.0.2"
   },
   "scripts": {
+    "prepare": "node scripts/setup-git-hooks.js",
     "docs": "rm -rf docs && jsdoc -c jsdoc.json",
     "start": "node src/Main.js",
     "start:dev": "NODE_APP_INSTANCE=devl node --inspect=0.0.0.0:9229 src/Main.js",
@@ -48,6 +49,7 @@
     "debug": "node --inspect=0.0.0.0:9229 src/Main.js",
     "test": "NODE_APP_INSTANCE=test mocha src/tests/Bootstrap.js src/tests/**/*.test.js",
     "test:watch": "NODE_APP_INSTANCE=test mocha src/tests/Bootstrap.js src/tests/**/*.test.js --watch",
+    "scan:secrets:staged": "node scripts/scan-secrets-staged.js",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
     "audit:fix": "npm audit fix --force"

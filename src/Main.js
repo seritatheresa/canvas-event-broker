@@ -12,6 +12,7 @@
 // Load configuration
 const Config = require('config');
 const pino = require('pino');
+const { validateRequiredSecrets } = require('./ConfigValidation');
 
 // Initialize logger with proper Pino v10 API
 let loggerOptions = {
@@ -41,6 +42,9 @@ logger.info({
   environment: Config.application.environment,
   node: Config.application.nodeVersion
 }, 'Application starting up');
+
+// Fail fast when required runtime secrets are not provided.
+validateRequiredSecrets(process.env);
 
 try {
   // Start the event manager if enabled

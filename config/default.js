@@ -77,7 +77,7 @@ module.exports = {
     banner: {
       connectionString: process.env.ORACLE_CONNECTION_STRING || '10.1.129.50:1521/PROD',
       user: process.env.ORACLE_USER || 'STWHEELER',
-      password: process.env.ORACLE_PASSWORD || 'J@coby2012',
+      password: process.env.ORACLE_PASSWORD,
       queueTimeout: 60000 * 10,
       poolAlias: 'banner',
       poolMin: 1,
@@ -89,7 +89,7 @@ module.exports = {
     canvas: {
       connectionString: process.env.CANVAS_ORACLE_CONNECTION_STRING || 'localhost:1521/XE',
       user: process.env.CANVAS_ORACLE_USER || 'sys',
-      password: process.env.CANVAS_ORACLE_PASSWORD || 'canvas_password',
+      password: process.env.CANVAS_ORACLE_PASSWORD,
       privilege: process.env.CANVAS_ORACLE_PRIVILEGE || Oracle.SYSDBA,
       queueTimeout: 60000 * 10,
       poolAlias: 'canvas',
@@ -104,7 +104,7 @@ module.exports = {
   // Canvas API Configuration
   canvas: {
     baseUrl: process.env.CANVAS_BASE_URL || 'https://mvsu.test.instructure.com',
-    apiToken: process.env.CANVAS_API_TOKEN || '14454~fUpfezuvk2fRWZzQHH4HMXxtKbcHZymzmDrE76TOc5u8E0EIl2OCOAJNSMRONM3T',
+    apiToken: process.env.CANVAS_API_TOKEN,
     requestTimeout: 30000, // milliseconds
     retryAttempts: 3,
     retryDelay: 1000 // milliseconds
@@ -131,6 +131,21 @@ module.exports = {
     name: 'Mississippi Valley State University',
     code: 'MVSU',
     lmsProvider: 'canvas'
+  },
+
+  // College Configuration (GAP-03)
+  // CollegeManager iterates this object to instantiate College objects.
+  // MVSU is a single institution, so exactly one college is defined; all
+  // events route to it (see CollegeManager.getForTerm).
+  colleges: {
+    mvsu: {
+      enabled: true,
+      // Banner STVCOLL college code used by getCurrentTermsByCollege()
+      collegeId: process.env.MVSU_COLLEGE_ID || '1',
+      // College.js constructs its own CanvasApiClient from these keys
+      apiBaseUrl: process.env.CANVAS_BASE_URL || 'https://mvsu.test.instructure.com',
+      apiKey: process.env.CANVAS_API_TOKEN || ''
+    }
   },
 
   // Application Settings

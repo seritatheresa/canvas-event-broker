@@ -156,7 +156,7 @@ poolMax: os.cpus().length
 ```javascript
 connectionString: '10.1.129.50:1521/PROD'
 user: 'STWHEELER'
-password: 'J@coby2012'
+password: '<set-via-ORACLE_PASSWORD>'
 poolMin: 1
 poolMax: os.cpus().length
 ```
@@ -228,7 +228,7 @@ canvas-event-broker/
 ### Credentials (Environment Variables)
 ```powershell
 # Canvas API
-$env:CANVAS_API_TOKEN = "14454~..."
+$env:CANVAS_API_TOKEN = "<REDACTED>"
 
 # Canvas Database (Docker)
 $env:CANVAS_ORACLE_CONNECTION_STRING = "localhost:1521/XE"
@@ -238,7 +238,7 @@ $env:CANVAS_ORACLE_PASSWORD = "canvas_password"
 # Banner Database (Remote SIS)
 $env:ORACLE_CONNECTION_STRING = "10.1.129.50:1521/PROD"
 $env:ORACLE_USER = "STWHEELER"
-$env:ORACLE_PASSWORD = "J@coby2012"
+$env:ORACLE_PASSWORD = "<REDACTED>"
 ```
 
 ### Password Security
