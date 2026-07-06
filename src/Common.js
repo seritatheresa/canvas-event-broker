@@ -47,15 +47,44 @@ function compareBySectionNumber(a, b) {
     return 0;
 }
 
+/**
+ * Parse a Canvas sis_section_id into its Banner term and CRN components.
+ *
+ * Canonical format (GAP-15): TERM+CRN concatenated with no separator,
+ * e.g. '20262012345' → term '202620', crn '12345'. Banner term codes are
+ * always 6 digits. Matches the format written by canvas_pipeline.
+ *
+ * Legacy colon-separated formats ('term:crn' and 'term:crn:suffix') are
+ * still accepted so sections created before the standardization remain
+ * parseable.
+ * @param {String} sisSectionId Canvas SIS section ID
+ * @returns {?Object} {term, crn}, or null if the ID is unparseable
+ */
 function parseSisSectionId(sisSectionId) {
-    let tokens = sisSectionId.split(':');
+    if(!sisSectionId) {
+        return null;
+    }
 
-    if(tokens.length == 3) {
+    // Legacy colon-separated formats
+    if(sisSectionId.includes(':')) {
+        let tokens = sisSectionId.split(':');
+        if(tokens.length === 2 || tokens.length === 3) {
+            return {
+                term: tokens[0],
+                crn: tokens[1]
+            };
+        }
+        return null;
+    }
+
+    // Canonical TERM+CRN format (6-digit term followed by CRN)
+    if(/^\d{6}\w+$/.test(sisSectionId)) {
         return {
-            term: tokens[0],
-            crn: tokens[1]
+            term: sisSectionId.slice(0, 6),
+            crn: sisSectionId.slice(6)
         };
     }
+
     return null;
 }
 

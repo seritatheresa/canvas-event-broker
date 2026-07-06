@@ -37,14 +37,12 @@ for(let collegeName in Config.colleges) {
     }
 }
 
-// Create a lookup function for getting a College object based on a Banner term code
-colleges.getForTerm = function(termCode) {
-    if(termCode[5] === '1') {
-        return this.foothill;
-    }
-    else if(termCode[5] === '2') {
-        return this.deanza;
-    }
+// Create a lookup function for getting a College object based on a Banner term code.
+// MVSU operates a single college, so every term routes to the 'mvsu' entry
+// (GAP-03: replaces FHDA-specific termCode[5] digit routing). This is the
+// single source of routing logic — EventManager delegates here.
+colleges.getForTerm = function(termCode) { // eslint-disable-line no-unused-vars
+    return this.mvsu;
 }.bind(colleges);
 
 // Export loaded colleges

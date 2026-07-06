@@ -457,7 +457,10 @@ function untrackCourse(course) {
     // Create parameter payload
     let params = {
         courseId: course.id,
-        term: course.sis_course_id.split(':')[0]
+        // Term is the first 6 digits of the SIS course ID (TERM+CRN format,
+        // GAP-15); legacy colon-separated IDs also yield the term this way
+        // since the term precedes the first colon.
+        term: course.sis_course_id.split(':')[0].slice(0, 6)
     };
 
     // Execute SQL

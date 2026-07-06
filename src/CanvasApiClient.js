@@ -470,11 +470,13 @@ class CanvasApiClient {
           // Parse Banner SIS section ID if present
           if (enrollment.sis_section_id) {
             const parsed = Common.parseSisSectionId(enrollment.sis_section_id);
-            return {
-              ...enrollment,
-              bannerTerm: parsed.term,
-              bannerCrn: parsed.crn
-            };
+            if (parsed) {
+              return {
+                ...enrollment,
+                bannerTerm: parsed.term,
+                bannerCrn: parsed.crn
+              };
+            }
           }
           return enrollment;
         })
@@ -541,9 +543,12 @@ class CanvasApiClient {
    * @returns {Promise<Object>} Newly created section object
    */
   async createSection(courseId, name, term, crn) {
-    // Generate a 4-digit random suffix for uniqueness
-    const randomSuffix = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
-    const sisId = `${term}:${crn}:${randomSuffix}`;
+    // GAP-15: sis_section_id must be TERM+CRN with no separator or suffix,
+    // matching canvas_pipeline's format (e.g. 20262012345). CRN is unique
+    // within a term, so no disambiguation suffix is needed. This keeps
+    // pipeline-provisioned and broker-created sections keyed identically
+    // and visible to canvas_backfill.py.
+    const sisId = `${term}${crn}`;
 
     logger.debug({
       courseId,

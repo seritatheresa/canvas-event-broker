@@ -27,16 +27,13 @@ const TYPE_CANCEL_SECTION = 3;
 
 /**
  * Lookup a college based on the term code from an event.
+ * Delegates to CollegeManager.getForTerm — the single source of routing
+ * logic (GAP-03: FHDA-specific duplicate routing removed).
  * @param  {String} termCode Banner SIS term code for an event
- * @return {String} A matching college configuration object
+ * @return {Object} A matching College object, or undefined if none configured
  */
 function getCollegeForTerm(termCode) {
-    if(termCode[5] === '1') {
-        return CollegeManager.foothill;
-    }
-    else if(termCode[5] === '2') {
-        return CollegeManager.deanza;
-    }
+    return CollegeManager.getForTerm(termCode);
 }
 
 /**

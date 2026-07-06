@@ -63,7 +63,7 @@ Already done for you:
 
 ### Step 5: Test from Node.js (1 minute)
 ```bash
-cd "C:\Users\serit\OneDrive - Mississippi Valley State University\Canvas\canvas-event-broker"
+cd "C:\Canvas\Admin\Canvas Integration\canvas-event-broker"
 node -e "require('./src/CanvasDatabase').testConnection().then(r => console.log('✓ Connected:', r))"
 ```
 

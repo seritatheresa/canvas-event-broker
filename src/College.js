@@ -394,11 +394,15 @@ class College {
                     .filter(enrollment => 
                         enrollment.sis_section_id !== null && /[0-9]{8}/.test(enrollment.user.sis_user_id))
                     .map(enrollment => {
-                        let parsedSisId = enrollment.sis_section_id.split(/:/);
-                        enrollment.bannerTerm = parsedSisId[0];
-                        enrollment.bannerCrn = parsedSisId[1];
+                        // Handles both TERM+CRN and legacy colon formats (GAP-15)
+                        let parsedSisId = Common.parseSisSectionId(enrollment.sis_section_id);
+                        if(parsedSisId) {
+                            enrollment.bannerTerm = parsedSisId.term;
+                            enrollment.bannerCrn = parsedSisId.crn;
+                        }
                         return enrollment;
-                    });
+                    })
+                    .filter(enrollment => enrollment.bannerTerm !== undefined);
 
                 // Collect all of the Banner enrollment for known Canvas courses in the current term
                 let bannerEnrollments = await BannerOperations.getAllEnrollmentsByTerm(term);

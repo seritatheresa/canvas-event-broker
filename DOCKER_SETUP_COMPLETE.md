@@ -106,7 +106,7 @@ The project requires Node.js to run. Download and install from: https://nodejs.o
 
 ### 2. Install Project Dependencies
 ```powershell
-cd "C:\Users\serit\OneDrive - Mississippi Valley State University\Canvas\canvas-event-broker"
+cd "C:\Canvas\Admin\Canvas Integration\canvas-event-broker"
 npm install
 ```
 

@@ -119,7 +119,7 @@ CANVAS_ORACLE_PASSWORD=canvas_password
 Run in PowerShell from project directory:
 
 ```bash
-cd "C:\Users\serit\OneDrive - Mississippi Valley State University\Canvas\canvas-event-broker"
+cd "C:\Canvas\Admin\Canvas Integration\canvas-event-broker"
 
 node -e "require('./src/CanvasDatabase').testConnection().then(r => console.log('Connected:', r))"
 ```
